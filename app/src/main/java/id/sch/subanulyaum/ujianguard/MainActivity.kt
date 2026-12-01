@@ -17,6 +17,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -36,8 +37,8 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val EXAM_URL = "https://juara-cbt.vercel.app"
 
-        // PIN PENGAWAS 6 ANGKA (Bisa diubah sesuai kebutuhan panitia MTs)
-        private const val PROCTOR_EXIT_PIN = "202601"
+        // PIN CADANGAN DEFAULT (Akan otomatis ter-update jika Web mengirim PIN baru)
+        private const val DEFAULT_PROCTOR_PIN = "202601"
 
         private const val CUSTOM_USER_AGENT_TAG = "UjianGuard-MTs-SubanulYaum/1.0"
         private const val SECRET_HANDSHAKE_HEADER = "X-UjianGuard-Gatekeeper"
@@ -54,6 +55,10 @@ class MainActivity : AppCompatActivity() {
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private var isAuthorizedExit = false
     private var hasStartedPinning = false
+
+    // Status penguncian: default aktif (true) sampai Web memberi tahu jika yang login adalah Guru/Admin
+    private var isStrictStudentMode = true
+    private var dynamicProctorPin = DEFAULT_PROCTOR_PIN
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,6 +109,9 @@ class MainActivity : AppCompatActivity() {
         val defaultUA = settings.userAgentString
         settings.userAgentString = "$defaultUA $CUSTOM_USER_AGENT_TAG"
 
+        // Jembatan komunikasi dari Web App ke APK
+        webView.addJavascriptInterface(WebAppBridge(), "UjianGuardBridge")
+
         webView.isLongClickable = false
         webView.setOnLongClickListener { true }
         webView.isHapticFeedbackEnabled = false
@@ -137,9 +145,46 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(EXAM_URL, headers)
     }
 
+    // Kelas Jembatan agar Web bisa mengatur mode Siswa/Guru dan mengubah PIN Pengawas secara dinamis
+    inner class WebAppBridge {
+        @JavascriptInterface
+        fun setUserRole(role: String) {
+            runOnUiThread {
+                val normalized = role.trim().lowercase()
+                if (normalized == "siswa" || normalized == "student" || normalized.isEmpty()) {
+                    isStrictStudentMode = true
+                    requestScreenPinning()
+                } else {
+                    // Jika Guru, Admin, atau Pengawas yang login: lepas mode penjara agar tidak merepotkan
+                    isStrictStudentMode = false
+                    lockOverlay.visibility = View.GONE
+                    try {
+                        stopLockTask()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setProctorPin(newPin: String) {
+            val cleaned = newPin.trim()
+            if (cleaned.length in 4..8 && cleaned.all { it.isDigit() }) {
+                dynamicProctorPin = cleaned
+            }
+        }
+    }
+
     private fun setupButtons() {
         btnProctorExit.setOnClickListener {
-            showProctorPinDialog()
+            if (!isStrictStudentMode) {
+                // Jika Guru/Admin yang login, langsung keluar tanpa perlu PIN
+                isAuthorizedExit = true
+                watchdogHandler.removeCallbacksAndMessages(null)
+                finishAndRemoveTask()
+            } else {
+                showProctorPinDialog()
+            }
         }
 
         btnUnlockWithPin.setOnClickListener {
@@ -156,16 +201,25 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackButtonBlocker() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Tombol Kembali dikunci selama ujian berlangsung.",
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (!isStrictStudentMode && webView.canGoBack()) {
+                    webView.goBack()
+                } else if (!isStrictStudentMode) {
+                    isAuthorizedExit = true
+                    watchdogHandler.removeCallbacksAndMessages(null)
+                    finishAndRemoveTask()
+                } else {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Tombol Kembali dikunci selama ujian berlangsung.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         })
     }
 
     private fun requestScreenPinning() {
+        if (!isStrictStudentMode) return
         try {
             hasStartedPinning = true
             startLockTask()
@@ -177,22 +231,23 @@ class MainActivity : AppCompatActivity() {
         watchdogHandler.postDelayed(object : Runnable {
             override fun run() {
                 if (!isAuthorizedExit) {
-                    hideSystemBars()
+                    if (isStrictStudentMode) {
+                        hideSystemBars()
 
-                    val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                    val isPinned = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
-                    } else {
-                        @Suppress("DEPRECATION")
-                        am.isInLockTaskMode
+                        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                        val isPinned = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
+                        } else {
+                            @Suppress("DEPRECATION")
+                            am.isInLockTaskMode
+                        }
+
+                        if (hasStartedPinning && !isPinned) {
+                            lockOverlay.visibility = View.VISIBLE
+                            txtLockReason.text =
+                                "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali layar ujian atau panggil Pengawas."
+                        }
                     }
-
-                    if (hasStartedPinning && !isPinned) {
-                        lockOverlay.visibility = View.VISIBLE
-                        txtLockReason.text =
-                            "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali layar ujian atau panggil Pengawas."
-                    }
-
                     watchdogHandler.postDelayed(this, 1200)
                 }
             }
@@ -201,6 +256,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!isStrictStudentMode) return
+
         if (hasFocus) {
             hideSystemBars()
         } else if (!isAuthorizedExit) {
@@ -211,10 +268,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_APP_SWITCH ||
-            keyCode == KeyEvent.KEYCODE_MENU ||
-            keyCode == KeyEvent.KEYCODE_SEARCH ||
-            keyCode == KeyEvent.KEYCODE_CAMERA
+        if (isStrictStudentMode && (
+                keyCode == KeyEvent.KEYCODE_APP_SWITCH ||
+                keyCode == KeyEvent.KEYCODE_MENU ||
+                keyCode == KeyEvent.KEYCODE_SEARCH ||
+                keyCode == KeyEvent.KEYCODE_CAMERA
+            )
         ) {
             return true
         }
@@ -224,19 +283,19 @@ class MainActivity : AppCompatActivity() {
     private fun showProctorPinDialog() {
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            hint = "Masukkan 6 Angka PIN Pengawas"
-            filters = arrayOf(InputFilter.LengthFilter(6))
+            hint = "Masukkan PIN Pengawas"
+            filters = arrayOf(InputFilter.LengthFilter(8))
             setPadding(48, 32, 48, 32)
         }
 
         AlertDialog.Builder(this)
             .setTitle("Verifikasi Pengawas Ruang")
-            .setMessage("Masukkan 6 angka PIN Pengawas untuk melepas kunci layar dan keluar dari aplikasi ujian:")
+            .setMessage("Masukkan PIN Pengawas untuk melepas kunci layar dan keluar dari aplikasi ujian:")
             .setView(input)
             .setCancelable(true)
             .setPositiveButton("Buka Kunci & Keluar") { _, _ ->
                 val enteredPin = input.text.toString().trim()
-                if (enteredPin == PROCTOR_EXIT_PIN) {
+                if (enteredPin == dynamicProctorPin) {
                     isAuthorizedExit = true
                     watchdogHandler.removeCallbacksAndMessages(null)
                     try {
