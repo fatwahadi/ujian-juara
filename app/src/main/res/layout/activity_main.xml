@@ -57,7 +57,7 @@
             android:layout_height="48dp"
             android:layout_marginTop="24dp"
             android:backgroundTint="#FFFFFF"
-            android:text="Sematkan Layar & Lanjutkan Ujian"
+            android:text="Sematkan Layar dan Lanjutkan Ujian"
             android:textAllCaps="false"
             android:textColor="#7F1D1D"
             android:textStyle="bold" />
