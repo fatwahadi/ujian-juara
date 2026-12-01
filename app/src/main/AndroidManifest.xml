@@ -9,7 +9,8 @@
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
         android:hardwareAccelerated="true"
-        android:label="UjianGuard MTs Subanul Yaum"
+        android:icon="@mipmap/ic_launcher"
+        android:label="CBT MTs Subanul Yaum"
         android:supportsRtl="true"
         android:theme="@style/Theme.MaterialComponents.Light.NoActionBar">
 
