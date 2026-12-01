@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -36,10 +37,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val EXAM_URL = "https://juara-cbt.vercel.app"
-
-        // PIN CADANGAN DEFAULT (Akan otomatis ter-update jika Web mengirim PIN baru)
         private const val DEFAULT_PROCTOR_PIN = "202601"
-
         private const val CUSTOM_USER_AGENT_TAG = "UjianGuard-MTs-SubanulYaum/1.0"
         private const val SECRET_HANDSHAKE_HEADER = "X-UjianGuard-Gatekeeper"
         private const val SECRET_HANDSHAKE_TOKEN = "SY-MTS-LOCK-2026"
@@ -55,10 +53,9 @@ class MainActivity : AppCompatActivity() {
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private var isAuthorizedExit = false
     private var hasStartedPinning = false
-
-    // Status penguncian: default aktif (true) sampai Web memberi tahu jika yang login adalah Guru/Admin
     private var isStrictStudentMode = true
     private var dynamicProctorPin = DEFAULT_PROCTOR_PIN
+    private var violationCount = 0
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,7 +106,6 @@ class MainActivity : AppCompatActivity() {
         val defaultUA = settings.userAgentString
         settings.userAgentString = "$defaultUA $CUSTOM_USER_AGENT_TAG"
 
-        // Jembatan komunikasi dari Web App ke APK
         webView.addJavascriptInterface(WebAppBridge(), "UjianGuardBridge")
 
         webView.isLongClickable = false
@@ -145,7 +141,6 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(EXAM_URL, headers)
     }
 
-    // Kelas Jembatan agar Web bisa mengatur mode Siswa/Guru dan mengubah PIN Pengawas secara dinamis
     inner class WebAppBridge {
         @JavascriptInterface
         fun setUserRole(role: String) {
@@ -155,7 +150,6 @@ class MainActivity : AppCompatActivity() {
                     isStrictStudentMode = true
                     requestScreenPinning()
                 } else {
-                    // Jika Guru, Admin, atau Pengawas yang login: lepas mode penjara agar tidak merepotkan
                     isStrictStudentMode = false
                     lockOverlay.visibility = View.GONE
                     try {
@@ -178,7 +172,6 @@ class MainActivity : AppCompatActivity() {
     private fun setupButtons() {
         btnProctorExit.setOnClickListener {
             if (!isStrictStudentMode) {
-                // Jika Guru/Admin yang login, langsung keluar tanpa perlu PIN
                 isAuthorizedExit = true
                 watchdogHandler.removeCallbacksAndMessages(null)
                 finishAndRemoveTask()
@@ -227,6 +220,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun triggerSecurityLock(reason: String) {
+        if (lockOverlay.visibility != View.VISIBLE) {
+            violationCount++
+        }
+        lockOverlay.visibility = View.VISIBLE
+        txtLockReason.text = "$reason\n\n(Tercatat pelanggaran ke-$violationCount di perangkat ini)"
+
+        // Tutup paksa panel notifikasi pada Android versi lama
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            try {
+                @Suppress("DEPRECATION")
+                sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun startSecurityWatchdog() {
         watchdogHandler.postDelayed(object : Runnable {
             override fun run() {
@@ -234,6 +244,14 @@ class MainActivity : AppCompatActivity() {
                     if (isStrictStudentMode) {
                         hideSystemBars()
 
+                        // 1. Cek jika panel notifikasi ditarik atau dialog sistem muncul (fokus jendela hilang)
+                        if (!hasWindowFocus()) {
+                            triggerSecurityLock(
+                                "PERINGATAN KERAS: Terdeteksi menarik panel notifikasi atau membuka jendela sistem lain!"
+                            )
+                        }
+
+                        // 2. Cek jika Screen Pinning dilepas paksa
                         val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                         val isPinned = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                             am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
@@ -243,15 +261,16 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         if (hasStartedPinning && !isPinned) {
-                            lockOverlay.visibility = View.VISIBLE
-                            txtLockReason.text =
-                                "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali layar ujian atau panggil Pengawas."
+                            triggerSecurityLock(
+                                "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali atau panggil Pengawas."
+                            )
                         }
                     }
-                    watchdogHandler.postDelayed(this, 1200)
+                    // Cek super cepat setiap 300 milidetik
+                    watchdogHandler.postDelayed(this, 300)
                 }
             }
-        }, 1200)
+        }, 300)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -261,9 +280,9 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus) {
             hideSystemBars()
         } else if (!isAuthorizedExit) {
-            lockOverlay.visibility = View.VISIBLE
-            txtLockReason.text =
-                "Layar ujian kehilangan fokus (terdeteksi membuka panel notifikasi atau jendela lain)."
+            triggerSecurityLock(
+                "PERINGATAN KERAS: Layar ujian kehilangan fokus (terdeteksi menarik panel notifikasi atau membuka menu lain)!"
+            )
         }
     }
 
