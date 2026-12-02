@@ -57,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private var isStrictStudentMode = true
     private var dynamicProctorPin = DEFAULT_PROCTOR_PIN
     private var violationCount = 0
+    private var ignoreFocusUntil = 0L
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -183,6 +184,7 @@ class MainActivity : AppCompatActivity() {
                     requestScreenPinning()
                 } else {
                     isStrictStudentMode = false
+                    hasStartedPinning = false
                     lockOverlay?.visibility = View.GONE
                     try {
                         stopLockTask()
@@ -247,8 +249,9 @@ class MainActivity : AppCompatActivity() {
     private fun requestScreenPinning() {
         if (!isStrictStudentMode) return
         try {
+            // Beri jeda 2 detik agar pop-up izin "Sematkan aplikasi?" dari Android tidak memicu layar merah
+            ignoreFocusUntil = System.currentTimeMillis() + 2000L
             startLockTask()
-            hasStartedPinning = true
         } catch (_: Exception) {
             hasStartedPinning = false
         }
@@ -278,16 +281,12 @@ class MainActivity : AppCompatActivity() {
                     if (isStrictStudentMode) {
                         hideSystemBars()
 
-                        if (!hasWindowFocus()) {
-                            triggerSecurityLock(
-                                "PERINGATAN KERAS: Terdeteksi menarik panel notifikasi atau membuka jendela sistem lain!"
-                            )
-                        }
+                        val isNowInCooldown = System.currentTimeMillis() < ignoreFocusUntil
 
                         try {
                             val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                             val isPinned = if (am == null) {
-                                true
+                                false
                             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                                 am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
                             } else {
@@ -295,10 +294,22 @@ class MainActivity : AppCompatActivity() {
                                 am.isInLockTaskMode
                             }
 
-                            if (hasStartedPinning && !isPinned) {
-                                triggerSecurityLock(
-                                    "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali atau panggil Pengawas."
-                                )
+                            // Tandai pinned aktif HANYA setelah sistem Android benar-benar mengonfirmasi
+                            if (isPinned) {
+                                hasStartedPinning = true
+                            }
+
+                            if (!isNowInCooldown) {
+                                if (!hasWindowFocus()) {
+                                    triggerSecurityLock(
+                                        "PERINGATAN KERAS: Terdeteksi menarik panel notifikasi atau membuka jendela sistem lain!"
+                                    )
+                                } else if (hasStartedPinning && !isPinned) {
+                                    hasStartedPinning = false
+                                    triggerSecurityLock(
+                                        "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali atau panggil Pengawas."
+                                    )
+                                }
                             }
                         } catch (_: Exception) {
                         }
@@ -315,7 +326,7 @@ class MainActivity : AppCompatActivity() {
 
         if (hasFocus) {
             hideSystemBars()
-        } else if (!isAuthorizedExit) {
+        } else if (!isAuthorizedExit && System.currentTimeMillis() >= ignoreFocusUntil) {
             triggerSecurityLock(
                 "PERINGATAN KERAS: Layar ujian kehilangan fokus (terdeteksi menarik panel notifikasi atau membuka menu lain)!"
             )
