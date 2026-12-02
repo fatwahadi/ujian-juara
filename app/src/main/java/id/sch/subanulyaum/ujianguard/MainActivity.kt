@@ -181,7 +181,10 @@ class MainActivity : AppCompatActivity() {
                 val normalized = role.trim().lowercase()
                 if (normalized == "siswa" || normalized == "student" || normalized.isEmpty()) {
                     isStrictStudentMode = true
-                    requestScreenPinning()
+                    // Hanya minta sematkan layar jika memang belum dalam status tersemat
+                    if (!isDeviceCurrentlyPinned()) {
+                        requestScreenPinning()
+                    }
                 } else {
                     isStrictStudentMode = false
                     hasStartedPinning = false
@@ -246,11 +249,32 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun isDeviceCurrentlyPinned(): Boolean {
+        return try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
+            } else {
+                @Suppress("DEPRECATION")
+                am.isInLockTaskMode
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun requestScreenPinning() {
         if (!isStrictStudentMode) return
+
+        // Jangan panggil startLockTask() lagi jika layar SUDAH tersemat (mencegah pop-up muncul berulang)
+        if (isDeviceCurrentlyPinned()) {
+            hasStartedPinning = true
+            return
+        }
+
         try {
-            // Beri jeda 2 detik agar pop-up izin "Sematkan aplikasi?" dari Android tidak memicu layar merah
-            ignoreFocusUntil = System.currentTimeMillis() + 2000L
+            // Beri jeda 2.5 detik agar pop-up izin "Sematkan aplikasi?" dari Android tidak memicu layar merah
+            ignoreFocusUntil = System.currentTimeMillis() + 2500L
             startLockTask()
         } catch (_: Exception) {
             hasStartedPinning = false
@@ -282,36 +306,24 @@ class MainActivity : AppCompatActivity() {
                         hideSystemBars()
 
                         val isNowInCooldown = System.currentTimeMillis() < ignoreFocusUntil
+                        val isPinned = isDeviceCurrentlyPinned()
 
-                        try {
-                            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                            val isPinned = if (am == null) {
-                                false
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
-                            } else {
-                                @Suppress("DEPRECATION")
-                                am.isInLockTaskMode
-                            }
+                        // Tandai pinned aktif HANYA setelah sistem Android benar-benar mengonfirmasi
+                        if (isPinned) {
+                            hasStartedPinning = true
+                        }
 
-                            // Tandai pinned aktif HANYA setelah sistem Android benar-benar mengonfirmasi
-                            if (isPinned) {
-                                hasStartedPinning = true
+                        if (!isNowInCooldown) {
+                            if (!hasWindowFocus()) {
+                                triggerSecurityLock(
+                                    "PERINGATAN KERAS: Terdeteksi menarik panel notifikasi atau membuka jendela sistem lain!"
+                                )
+                            } else if (hasStartedPinning && !isPinned) {
+                                hasStartedPinning = false
+                                triggerSecurityLock(
+                                    "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali atau panggil Pengawas."
+                                )
                             }
-
-                            if (!isNowInCooldown) {
-                                if (!hasWindowFocus()) {
-                                    triggerSecurityLock(
-                                        "PERINGATAN KERAS: Terdeteksi menarik panel notifikasi atau membuka jendela sistem lain!"
-                                    )
-                                } else if (hasStartedPinning && !isPinned) {
-                                    hasStartedPinning = false
-                                    triggerSecurityLock(
-                                        "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali atau panggil Pengawas."
-                                    )
-                                }
-                            }
-                        } catch (_: Exception) {
                         }
                     }
                     watchdogHandler.postDelayed(this, 400)
