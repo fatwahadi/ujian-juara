@@ -19,6 +19,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -43,12 +44,12 @@ class MainActivity : AppCompatActivity() {
         private const val SECRET_HANDSHAKE_TOKEN = "SY-MTS-LOCK-2026"
     }
 
-    private lateinit var webView: WebView
-    private lateinit var lockOverlay: LinearLayout
-    private lateinit var txtLockReason: TextView
-    private lateinit var btnRelockScreen: Button
-    private lateinit var btnUnlockWithPin: Button
-    private lateinit var btnProctorExit: Button
+    private var webView: WebView? = null
+    private var lockOverlay: LinearLayout? = null
+    private var txtLockReason: TextView? = null
+    private var btnRelockScreen: Button? = null
+    private var btnUnlockWithPin: Button? = null
+    private var btnProctorExit: Button? = null
 
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private var isAuthorizedExit = false
@@ -61,38 +62,57 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
-        )
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        try {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Exception) {
+        }
 
         if (isDeviceRooted()) {
             showBlockedDeviceScreen("Perangkat terdeteksi dalam kondisi ROOT / dimodifikasi. Demi keamanan ujian MTs Subanul Yaum, perangkat ini tidak diizinkan masuk.")
             return
         }
 
-        setContentView(R.layout.activity_main)
+        try {
+            setContentView(R.layout.activity_main)
 
-        webView = findViewById(R.id.examWebView)
-        lockOverlay = findViewById(R.id.lockOverlay)
-        txtLockReason = findViewById(R.id.txtLockReason)
-        btnRelockScreen = findViewById(R.id.btnRelockScreen)
-        btnUnlockWithPin = findViewById(R.id.btnUnlockWithPin)
-        btnProctorExit = findViewById(R.id.btnProctorExit)
+            webView = findViewById(R.id.examWebView)
+            lockOverlay = findViewById(R.id.lockOverlay)
+            txtLockReason = findViewById(R.id.txtLockReason)
+            btnRelockScreen = findViewById(R.id.btnRelockScreen)
+            btnUnlockWithPin = findViewById(R.id.btnUnlockWithPin)
+            btnProctorExit = findViewById(R.id.btnProctorExit)
 
-        hideSystemBars()
-        setupWebView()
-        setupButtons()
-        setupBackButtonBlocker()
+            setupWebView()
+            setupButtons()
+            setupBackButtonBlocker()
 
-        requestScreenPinning()
-        startSecurityWatchdog()
+            // Tunda penguncian layar & fullscreen 600ms sampai window benar-benar siap (mencegah force close di Android 11-14)
+            watchdogHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    hideSystemBars()
+                    requestScreenPinning()
+                    startSecurityWatchdog()
+                }
+            }, 600)
+        } catch (e: Exception) {
+            showBlockedDeviceScreen(
+                "Gagal memuat komponen aplikasi ujian (${e.javaClass.simpleName}).\n\n" +
+                "Solusi:\n" +
+                "1. Buka Google Play Store.\n" +
+                "2. Cari dan perbarui 'Android System WebView' serta 'Google Chrome'.\n" +
+                "3. Buka kembali aplikasi ujian ini."
+            )
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView() {
-        val settings: WebSettings = webView.settings
+        val wv = webView ?: return
+        val settings: WebSettings = wv.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
@@ -103,20 +123,23 @@ class MainActivity : AppCompatActivity() {
         settings.displayZoomControls = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
 
-        val defaultUA = settings.userAgentString
+        val defaultUA = settings.userAgentString ?: ""
         settings.userAgentString = "$defaultUA $CUSTOM_USER_AGENT_TAG"
 
-        webView.addJavascriptInterface(WebAppBridge(), "UjianGuardBridge")
+        wv.addJavascriptInterface(WebAppBridge(), "UjianGuardBridge")
 
-        webView.isLongClickable = false
-        webView.setOnLongClickListener { true }
-        webView.isHapticFeedbackEnabled = false
+        wv.isLongClickable = false
+        wv.setOnLongClickListener { true }
+        wv.isHapticFeedbackEnabled = false
 
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+        try {
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        } catch (_: Exception) {
+        }
 
-        webView.webChromeClient = WebChromeClient()
-        webView.webViewClient = object : WebViewClient() {
+        wv.webChromeClient = WebChromeClient()
+        wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -135,10 +158,19 @@ class MainActivity : AppCompatActivity() {
                 }
                 return false
             }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                // Mencegah aplikasi force close jika memori WebView penuh di HP RAM kecil
+                view?.reload()
+                return true
+            }
         }
 
         val headers = mapOf(SECRET_HANDSHAKE_HEADER to SECRET_HANDSHAKE_TOKEN)
-        webView.loadUrl(EXAM_URL, headers)
+        wv.loadUrl(EXAM_URL, headers)
     }
 
     inner class WebAppBridge {
@@ -151,7 +183,7 @@ class MainActivity : AppCompatActivity() {
                     requestScreenPinning()
                 } else {
                     isStrictStudentMode = false
-                    lockOverlay.visibility = View.GONE
+                    lockOverlay?.visibility = View.GONE
                     try {
                         stopLockTask()
                     } catch (_: Exception) {
@@ -170,7 +202,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupButtons() {
-        btnProctorExit.setOnClickListener {
+        btnProctorExit?.setOnClickListener {
             if (!isStrictStudentMode) {
                 isAuthorizedExit = true
                 watchdogHandler.removeCallbacksAndMessages(null)
@@ -180,12 +212,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnUnlockWithPin.setOnClickListener {
+        btnUnlockWithPin?.setOnClickListener {
             showProctorPinDialog()
         }
 
-        btnRelockScreen.setOnClickListener {
-            lockOverlay.visibility = View.GONE
+        btnRelockScreen?.setOnClickListener {
+            lockOverlay?.visibility = View.GONE
             hideSystemBars()
             requestScreenPinning()
         }
@@ -194,8 +226,9 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackButtonBlocker() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!isStrictStudentMode && webView.canGoBack()) {
-                    webView.goBack()
+                val wv = webView
+                if (!isStrictStudentMode && wv != null && wv.canGoBack()) {
+                    wv.goBack()
                 } else if (!isStrictStudentMode) {
                     isAuthorizedExit = true
                     watchdogHandler.removeCallbacksAndMessages(null)
@@ -214,20 +247,21 @@ class MainActivity : AppCompatActivity() {
     private fun requestScreenPinning() {
         if (!isStrictStudentMode) return
         try {
-            hasStartedPinning = true
             startLockTask()
+            hasStartedPinning = true
         } catch (_: Exception) {
+            hasStartedPinning = false
         }
     }
 
     private fun triggerSecurityLock(reason: String) {
-        if (lockOverlay.visibility != View.VISIBLE) {
+        val overlay = lockOverlay ?: return
+        if (overlay.visibility != View.VISIBLE) {
             violationCount++
         }
-        lockOverlay.visibility = View.VISIBLE
-        txtLockReason.text = "$reason\n\n(Tercatat pelanggaran ke-$violationCount di perangkat ini)"
+        overlay.visibility = View.VISIBLE
+        txtLockReason?.text = "$reason\n\n(Tercatat pelanggaran ke-$violationCount di perangkat ini)"
 
-        // Tutup paksa panel notifikasi pada Android versi lama
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             try {
                 @Suppress("DEPRECATION")
@@ -240,37 +274,39 @@ class MainActivity : AppCompatActivity() {
     private fun startSecurityWatchdog() {
         watchdogHandler.postDelayed(object : Runnable {
             override fun run() {
-                if (!isAuthorizedExit) {
+                if (!isAuthorizedExit && !isFinishing && !isDestroyed) {
                     if (isStrictStudentMode) {
                         hideSystemBars()
 
-                        // 1. Cek jika panel notifikasi ditarik atau dialog sistem muncul (fokus jendela hilang)
                         if (!hasWindowFocus()) {
                             triggerSecurityLock(
                                 "PERINGATAN KERAS: Terdeteksi menarik panel notifikasi atau membuka jendela sistem lain!"
                             )
                         }
 
-                        // 2. Cek jika Screen Pinning dilepas paksa
-                        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                        val isPinned = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
-                        } else {
-                            @Suppress("DEPRECATION")
-                            am.isInLockTaskMode
-                        }
+                        try {
+                            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                            val isPinned = if (am == null) {
+                                true
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
+                            } else {
+                                @Suppress("DEPRECATION")
+                                am.isInLockTaskMode
+                            }
 
-                        if (hasStartedPinning && !isPinned) {
-                            triggerSecurityLock(
-                                "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali atau panggil Pengawas."
-                            )
+                            if (hasStartedPinning && !isPinned) {
+                                triggerSecurityLock(
+                                    "PERINGATAN KERAS: Sematan layar (Screen Pinning) telah dilepas! Klik tombol di bawah untuk mengunci kembali atau panggil Pengawas."
+                                )
+                            }
+                        } catch (_: Exception) {
                         }
                     }
-                    // Cek super cepat setiap 300 milidetik
-                    watchdogHandler.postDelayed(this, 300)
+                    watchdogHandler.postDelayed(this, 400)
                 }
             }
-        }, 300)
+        }, 400)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -331,38 +367,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideSystemBars() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.insetsController?.let { controller ->
-                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.let { controller ->
+                    controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    controller.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
             }
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-            )
+        } catch (_: Exception) {
         }
     }
 
     private fun isDeviceRooted(): Boolean {
-        val buildTags = Build.TAGS
-        if (buildTags != null && buildTags.contains("test-keys")) return true
-        val paths = arrayOf(
-            "/system/app/Superuser.apk",
-            "/sbin/su",
-            "/system/bin/su",
-            "/system/xbin/su",
-            "/data/local/xbin/su",
-            "/data/local/bin/su",
-            "/system/sd/xbin/su"
-        )
-        return paths.any { File(it).exists() }
+        return try {
+            val buildTags = Build.TAGS
+            if (buildTags != null && buildTags.contains("test-keys")) return true
+            val paths = arrayOf(
+                "/system/app/Superuser.apk",
+                "/sbin/su",
+                "/system/bin/su",
+                "/system/xbin/su",
+                "/data/local/xbin/su",
+                "/data/local/bin/su",
+                "/system/sd/xbin/su"
+            )
+            paths.any { File(it).exists() }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun showBlockedDeviceScreen(message: String) {
